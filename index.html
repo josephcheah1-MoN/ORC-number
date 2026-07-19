@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1a1d29">
+<title>手写数字 OCR 整理</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #ffffff; --text: #1a1d29; --muted: #6b7280;
+    --accent: #2563eb; --accent-text: #ffffff; --border: #e5e7eb;
+    --ok: #16a34a; --err: #dc2626; --warn: #d97706;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #12141c; --card: #1c1f2b; --text: #e5e7eb; --muted: #9ca3af;
+      --accent: #3b82f6; --border: #2d3140;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text);
+    padding: 12px; max-width: 640px; margin: 0 auto;
+    -webkit-tap-highlight-color: transparent;
+  }
+  h1 { font-size: 19px; margin: 6px 2px 12px; }
+  h1 small { font-size: 12px; color: var(--muted); font-weight: normal; margin-left: 8px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 14px; margin-bottom: 12px;
+  }
+  .tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+  .tab {
+    flex: 1; text-align: center; padding: 10px 4px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--card);
+    font-size: 14px; cursor: pointer; color: var(--muted);
+  }
+  .tab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input[type=password], input[type=text], select {
+    width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font-size: 15px;
+  }
+  .btn {
+    display: block; width: 100%; padding: 14px; border: none; border-radius: 12px;
+    background: var(--accent); color: var(--accent-text); font-size: 17px;
+    font-weight: 600; cursor: pointer; margin-top: 10px;
+  }
+  .btn:disabled { opacity: 0.5; }
+  .btn.secondary { background: var(--card); color: var(--accent); border: 1px solid var(--accent); }
+  .row { display: flex; gap: 8px; }
+  .row .btn { margin-top: 10px; }
+  #preview { max-width: 100%; max-height: 220px; border-radius: 8px; display: none; margin-top: 10px; }
+  #status { font-size: 14px; color: var(--muted); margin-top: 10px; min-height: 20px; }
+  #status.err { color: var(--err); }
+  #status.ok { color: var(--ok); }
+  textarea {
+    width: 100%; min-height: 240px; padding: 10px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+    font-size: 15px; font-family: ui-monospace, Menlo, Consolas, monospace;
+    line-height: 1.6; resize: vertical;
+  }
+  details { margin-top: 10px; font-size: 13px; color: var(--muted); }
+  details pre { overflow-x: auto; font-size: 11px; margin-top: 6px; max-height: 200px; overflow-y: auto; }
+  summary { cursor: pointer; }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+  #fileInput { display: none; }
+</style>
+</head>
+<body>
+<h1>手写数字 OCR 整理<small>拍照 → 自动识别 → 标准格式</small></h1>
+
+<div class="tabs">
+  <div class="tab active" id="tabClaude" onclick="setEngine('claude')">Claude 识别（推荐）</div>
+  <div class="tab" id="tabVision" onclick="setEngine('vision')">Google Vision + 算法</div>
+</div>
+
+<div class="card">
+  <details id="settingsBox">
+    <summary>⚙️ API 设置（首次使用需填写，保存在本机）</summary>
+    <div id="claudeSettings">
+      <label>Anthropic API Key（sk-ant-...）</label>
+      <input type="password" id="claudeKey" placeholder="在 platform.claude.com 创建" autocomplete="off">
+      <label>模型</label>
+      <select id="claudeModel">
+        <option value="claude-opus-4-8">Claude Opus 4.8（最准）</option>
+        <option value="claude-sonnet-5">Claude Sonnet 5（更便宜更快）</option>
+      </select>
+    </div>
+    <div id="visionSettings" style="display:none">
+      <label>Google Cloud Vision API Key</label>
+      <input type="password" id="gcvKey" placeholder="在 Google Cloud Console 创建" autocomplete="off">
+      <div class="hint">需在 Google Cloud 启用 Cloud Vision API，并创建 API 密钥。</div>
+    </div>
+    <button class="btn secondary" onclick="saveSettings()">保存设置</button>
+  </details>
+</div>
+
+<div class="card">
+  <input type="file" id="fileInput" accept="image/*">
+  <button class="btn secondary" onclick="document.getElementById('fileInput').click()">📷 拍照 / 选择图片</button>
+  <img id="preview" alt="预览">
+  <button class="btn" id="runBtn" onclick="run()" disabled>开始识别</button>
+  <div id="status"></div>
+</div>
+
+<div class="card">
+  <label style="margin-top:0">识别结果（可直接修改）</label>
+  <textarea id="output" placeholder="识别结果会显示在这里，每一列为一段"></textarea>
+  <div class="row">
+    <button class="btn" onclick="copyOutput()">📋 复制结果</button>
+    <button class="btn secondary" onclick="document.getElementById('output').value=''">清空</button>
+  </div>
+  <details id="debugBox" style="display:none">
+    <summary>调试：OCR 原始 Token</summary>
+    <pre id="debugPre"></pre>
+  </details>
+</div>
+
+<script>
+/* ===ENGINE_START=== */
+/*
+ * 空间解析引擎：把带坐标的 OCR Token 按照三条法则整理为标准文本。
+ * 法则一：按 x 坐标聚类分列，列内按 y 从上到下。
+ * 法则二：花括号/中括号/竖线指向的块状修饰符，合并多行根数据为一行。
+ * 法则三：括号孤儿修饰符挂载到根数据，用 r 连接：(2)->r 2, (10)(2)->r 10-2, (10x2)->r 10-2。
+ */
+var RE_ROOT = /^\d{4}$/;
+var RE_MOD = /^\d{1,2}(-\d{1,2})?$/;
+var RE_ORPHAN = /^\((\d{1,2})\)(?:\((\d{1,2})\))?$/;
+var RE_ORPHAN_X = /^\((\d{1,2})[xX](\d{1,2})\)$/;
+
+function median(arr) {
+  if (!arr.length) return 0;
+  var s = arr.slice().sort(function (a, b) { return a - b; });
+  return s[Math.floor(s.length / 2)];
+}
+
+/* 第 1 步：清洗。按花括号类字符拆分粘连 Token，剔除杂讯字符 */
+function cleanTokens(raw) {
+  var out = [];
+  raw.forEach(function (t) {
+    var text = String(t.text == null ? '' : t.text).trim();
+    if (!text) return;
+    var parts = [];
+    var cur = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text[i];
+      if ('{}[]|'.indexOf(ch) >= 0) { if (cur) parts.push(cur); cur = ''; }
+      else cur += ch;
+    }
+    if (cur) parts.push(cur);
+    var width = t.x1 - t.x0;
+    var totalLen = parts.join('').length || 1;
+    var offset = 0;
+    parts.forEach(function (p) {
+      var w = width * (p.length / totalLen);
+      var cleaned = p.replace(/[^0-9()xX\-]/g, '');
+      var piece = { text: cleaned, x0: t.x0 + offset, y0: t.y0, x1: t.x0 + offset + w, y1: t.y1 };
+      offset += w;
+      if (!cleaned) return;
+      if (/^[-]+$/.test(cleaned)) return; /* 纯横线视为下划线/涂改 */
+      out.push(piece);
+    });
+  });
+  return out;
+}
+
+/* 第 2 步：拆开「根数据+孤儿」粘连，如 1807(10) */
+function splitGlued(tokens) {
+  var out = [];
+  tokens.forEach(function (t) {
+    var m = t.text.match(/^(\d{4})(\(.*)$/);
+    if (m) {
+      var w = t.x1 - t.x0;
+      var ratio = m[1].length / t.text.length;
+      out.push({ text: m[1], x0: t.x0, y0: t.y0, x1: t.x0 + w * ratio, y1: t.y1 });
+      out.push({ text: m[2], x0: t.x0 + w * ratio, y0: t.y0, x1: t.x1, y1: t.y1 });
+    } else {
+      out.push(t);
+    }
+  });
+  return out;
+}
+
+/* 第 3 步：法则一 — 按根数据的 x0 聚类定列锚点，其余 Token 归入最近列 */
+function clusterColumns(tokens) {
+  if (!tokens.length) return [];
+  var roots = tokens.filter(function (t) { return RE_ROOT.test(t.text); });
+  var anchors = roots.length ? roots : tokens;
+  var medW = median(anchors.map(function (t) { return t.x1 - t.x0; })) || 40;
+  var sorted = anchors.slice().sort(function (a, b) { return a.x0 - b.x0; });
+  var cols = [];
+  sorted.forEach(function (t) {
+    var last = cols[cols.length - 1];
+    if (last && t.x0 - last.maxX0 < medW * 0.8) {
+      last.maxX0 = Math.max(last.maxX0, t.x0);
+      last.minX0 = Math.min(last.minX0, t.x0);
+    } else {
+      cols.push({ minX0: t.x0, maxX0: t.x0 });
+    }
+  });
+  /* 每个 Token 归入「minX0 - 0.45*medW <= x0」的最右一列 */
+  var buckets = cols.map(function () { return []; });
+  tokens.forEach(function (t) {
+    var idx = 0;
+    for (var i = 0; i < cols.length; i++) {
+      if (t.x0 >= cols[i].minX0 - medW * 0.45) idx = i;
+    }
+    buckets[idx].push(t);
+  });
+  return buckets;
+}
+
+/* 第 4 步：列内按 y 分行 */
+function groupRows(tokens) {
+  if (!tokens.length) return [];
+  var medH = median(tokens.map(function (t) { return t.y1 - t.y0; })) || 20;
+  var sorted = tokens.slice().sort(function (a, b) {
+    return (a.y0 + a.y1) / 2 - (b.y0 + b.y1) / 2;
+  });
+  var rows = [];
+  sorted.forEach(function (t) {
+    var yc = (t.y0 + t.y1) / 2;
+    var last = rows[rows.length - 1];
+    if (last && Math.abs(yc - last.yc) < medH * 0.55) {
+      last.items.push(t);
+      last.yc = (last.yc * (last.items.length - 1) + yc) / last.items.length;
+    } else {
+      rows.push({ yc: yc, items: [t] });
+    }
+  });
+  rows.forEach(function (r) {
+    r.items.sort(function (a, b) { return a.x0 - b.x0; });
+  });
+  return rows;
+}
+
+/* 第 5 步：行内合并被 OCR 拆散的片段：括号未配平、以 - 开头/结尾的相邻片段 */
+function mergeRowFragments(row) {
+  function unbalanced(s) {
+    var open = (s.match(/\(/g) || []).length;
+    var close = (s.match(/\)/g) || []).length;
+    return open !== close;
+  }
+  var items = row.slice();
+  var changed = true;
+  while (changed) {
+    changed = false;
+    for (var i = 0; i < items.length - 1; i++) {
+      var a = items[i], b = items[i + 1];
+      var need = unbalanced(a.text) || unbalanced(b.text) ||
+        /-$/.test(a.text) || /^-/.test(b.text) || /^\)/.test(b.text);
+      if (need) {
+        items.splice(i, 2, {
+          text: a.text + b.text,
+          x0: a.x0, y0: Math.min(a.y0, b.y0), x1: b.x1, y1: Math.max(a.y1, b.y1)
+        });
+        changed = true;
+        break;
+      }
+    }
+  }
+  return items;
+}
+
+function orphanToStr(text) {
+  var m = text.match(RE_ORPHAN);
+  if (m) return m[2] ? m[1] + '-' + m[2] : m[1];
+  m = text.match(RE_ORPHAN_X);
+  if (m) return m[1] + '-' + m[2];
+  return null;
+}
+
+/* 第 6 步：法则二 + 法则三 — 列内状态机 */
+function parseColumn(rows) {
+  var out = [];
+  var pending = []; /* 等待块状修饰符的根数据 */
+  rows.forEach(function (rawRow) {
+    var items = mergeRowFragments(rawRow.items).map(function (t) {
+      return splitGlued([t]);
+    }).reduce(function (a, b) { return a.concat(b); }, []);
+    var roots = [], mods = [], orphans = [], unknown = [];
+    items.forEach(function (t) {
+      if (RE_ROOT.test(t.text)) roots.push(t.text);
+      else if (orphanToStr(t.text) !== null) orphans.push(orphanToStr(t.text));
+      else if (RE_MOD.test(t.text)) mods.push(t.text);
+      else unknown.push(t.text);
+    });
+    if (orphans.length) {
+      /* 法则三：孤儿行 —— 本行根数据（或上一个根）+ r + 修饰符 */
+      var host = roots.length ? roots : (out.length ? [lastRootOf(out)] : []);
+      orphans.forEach(function (o, i) {
+        var r = roots[i] || roots[roots.length - 1] || host[0];
+        if (r) out.push(r + 'r ' + o);
+        else out.push('?r ' + o);
+      });
+    } else if (mods.length) {
+      /* 法则二：本行根数据加入组，然后整组 + 修饰符输出 */
+      pending = pending.concat(roots);
+      if (pending.length) {
+        out.push(pending.concat([mods[0]]).join(' '));
+      } else {
+        out.push(mods[0]);
+      }
+      pending = [];
+    } else if (roots.length) {
+      pending = pending.concat(roots);
+    }
+    if (unknown.length) {
+      unknown.forEach(function (u) { out.push(u + '?'); });
+    }
+  });
+  if (pending.length) out.push(pending.join(' '));
+  return out;
+}
+
+function lastRootOf(out) {
+  for (var i = out.length - 1; i >= 0; i--) {
+    var m = out[i].match(/(\d{4})(?!.*\d{4})/);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/* 总入口：Token 列表 → 格式化文本（每列一段，段间空行） */
+function formatTokens(rawTokens) {
+  var tokens = splitGlued(cleanTokens(rawTokens));
+  var columns = clusterColumns(tokens);
+  var paragraphs = columns.map(function (colTokens) {
+    return parseColumn(groupRows(colTokens)).join(' ');
+  }).filter(function (p) { return p.trim(); });
+  return paragraphs.join('\n\n');
+}
+/* ===ENGINE_END=== */
+
+/* ============ Google Vision 响应 → Token ============ */
+function visionToTokens(resp) {
+  var tokens = [];
+  var r0 = resp && resp.responses && resp.responses[0];
+  var pages = r0 && r0.fullTextAnnotation && r0.fullTextAnnotation.pages || [];
+  pages.forEach(function (page) {
+    (page.blocks || []).forEach(function (block) {
+      (block.paragraphs || []).forEach(function (para) {
+        (para.words || []).forEach(function (word) {
+          var text = (word.symbols || []).map(function (s) { return s.text; }).join('');
+          var v = (word.boundingBox && word.boundingBox.vertices) || [];
+          if (!v.length) return;
+          var xs = v.map(function (p) { return p.x || 0; });
+          var ys = v.map(function (p) { return p.y || 0; });
+          tokens.push({
+            text: text,
+            x0: Math.min.apply(null, xs), y0: Math.min.apply(null, ys),
+            x1: Math.max.apply(null, xs), y1: Math.max.apply(null, ys)
+          });
+        });
+      });
+    });
+  });
+  return tokens;
+}
+
+/* ============ Claude 视觉提示词 ============ */
+var CLAUDE_SYSTEM = [
+  '你是一个手写数字表格的 OCR 转录引擎。输入是一张密集手写数字表格的照片，你需要按以下规则输出纯文本。',
+  '',
+  '【数据元素】',
+  '- 根数据：4 位数字（如 0142、1807），必须保留前导零。',
+  '- 块状修饰符：根数据右侧的数字或"数字-数字"（如 2、5、10、5-2、3-1、10-5、20-10、15-5）。',
+  '- 孤儿修饰符：括号包裹的数字，如 (2)、(5)、(10)、(20)、(10)(2)、(5)(5)、(10X2)，通常写在某个根数据的右边或下方。',
+  '',
+  '【解析规则】',
+  '1. 垂直列优先：整页分为若干竖列，每列内严格从上到下解析，各列互不干扰。',
+  '2. 整列合并：多行根数据用大括号 } 、中括号 ] 或竖线指向同一个块状修饰符时，合并为一条：`根1 根2 ... 修饰符`（用单个半角空格分隔）。',
+  '3. 孤儿挂载：`根(X)` 输出 `根r X`；`根(X)(Y)` 输出 `根r X-Y`；`根(XxY)` 输出 `根r X-Y`。注意 r 紧贴根数据，r 后面有一个空格。',
+  '4. 单行"根 修饰符"直接输出 `根 修饰符`。',
+  '',
+  '【输出格式】',
+  '- 每一竖列输出为一个段落（一行），列内所有条目按从上到下顺序用单个空格连接。',
+  '- 列与列之间用一个空行分隔。',
+  '- 只输出结果文本。不要任何解释、标题、编号或多余标点。',
+  '- 忽略下划线和涂改痕迹；花括号、中括号、竖线本身不输出。',
+  '- 逐字仔细转录每个数字，不要猜测或编造。个别实在无法辨认的数字用 ? 代替。',
+  '',
+  '【示例】某一列从上到下写着：',
+  '1807',
+  '0718 }5-2',
+  '1807(10)',
+  '7018',
+  '1870 }5-2',
+  '2002 (5)(5)',
+  '则这一列输出：',
+  '1807 0718 5-2 1807r 10 7018 1870 5-2 2002r 5-5'
+].join('\n');
+
+/* ============ 图片处理 ============ */
+var imageData = null; /* { b64, mediaType } */
+
+function loadImage(file) {
+  return new Promise(function (resolve, reject) {
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () { resolve(img); URL.revokeObjectURL(url); };
+    img.onerror = function () { reject(new Error('图片加载失败')); URL.revokeObjectURL(url); };
+    img.src = url;
+  });
+}
+
+async function prepareImage(file) {
+  var img = await loadImage(file);
+  var maxEdge = 2400;
+  var scale = Math.min(1, maxEdge / Math.max(img.naturalWidth, img.naturalHeight));
+  var w = Math.round(img.naturalWidth * scale);
+  var h = Math.round(img.naturalHeight * scale);
+  var canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  var ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0, w, h);
+  var dataUrl = canvas.toDataURL('image/jpeg', 0.88);
+  return { b64: dataUrl.split(',')[1], mediaType: 'image/jpeg', dataUrl: dataUrl };
+}
+
+/* ============ API 调用 ============ */
+async function callClaude(apiKey, model, b64, mediaType) {
+  var res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({
+      model: model,
+      max_tokens: 16000,
+      thinking: { type: 'adaptive' },
+      system: CLAUDE_SYSTEM,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: mediaType, data: b64 } },
+          { type: 'text', text: '请按规则转录这张手写数字表格，只输出结果文本。' }
+        ]
+      }]
+    })
+  });
+  var data = await res.json().catch(function () { return null; });
+  if (!res.ok) {
+    var msg = data && data.error && data.error.message || ('HTTP ' + res.status);
+    if (res.status === 401) msg = 'API Key 无效，请检查设置。';
+    if (res.status === 429) msg = '请求太频繁，请稍后再试。';
+    throw new Error(msg);
+  }
+  if (data.stop_reason === 'refusal') throw new Error('模型拒绝了此请求。');
+  var text = (data.content || []).filter(function (b) { return b.type === 'text'; })
+    .map(function (b) { return b.text; }).join('\n').trim();
+  if (data.stop_reason === 'max_tokens') text += '\n\n⚠️ 输出被截断，图片内容可能太多，建议分区拍照。';
+  return { text: text, usage: data.usage };
+}
+
+async function callVision(apiKey, b64) {
+  var res = await fetch('https://vision.googleapis.com/v1/images:annotate?key=' + encodeURIComponent(apiKey), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      requests: [{
+        image: { content: b64 },
+        features: [{ type: 'DOCUMENT_TEXT_DETECTION' }],
+        imageContext: { languageHints: ['en'] }
+      }]
+    })
+  });
+  var data = await res.json().catch(function () { return null; });
+  if (!res.ok) {
+    var msg = data && data.error && data.error.message || ('HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  var rErr = data.responses && data.responses[0] && data.responses[0].error;
+  if (rErr) throw new Error(rErr.message || 'Vision 识别失败');
+  return data;
+}
+
+/* ============ UI 逻辑 ============ */
+var engine = localStorage.getItem('ocr_engine') || 'claude';
+
+function setEngine(e) {
+  engine = e;
+  localStorage.setItem('ocr_engine', e);
+  document.getElementById('tabClaude').classList.toggle('active', e === 'claude');
+  document.getElementById('tabVision').classList.toggle('active', e === 'vision');
+  document.getElementById('claudeSettings').style.display = e === 'claude' ? '' : 'none';
+  document.getElementById('visionSettings').style.display = e === 'vision' ? '' : 'none';
+}
+
+function saveSettings() {
+  localStorage.setItem('ocr_claude_key', document.getElementById('claudeKey').value.trim());
+  localStorage.setItem('ocr_claude_model', document.getElementById('claudeModel').value);
+  localStorage.setItem('ocr_gcv_key', document.getElementById('gcvKey').value.trim());
+  setStatus('设置已保存在本机浏览器。', 'ok');
+  document.getElementById('settingsBox').open = false;
+}
+
+function loadSettings() {
+  document.getElementById('claudeKey').value = localStorage.getItem('ocr_claude_key') || '';
+  document.getElementById('claudeModel').value = localStorage.getItem('ocr_claude_model') || 'claude-opus-4-8';
+  document.getElementById('gcvKey').value = localStorage.getItem('ocr_gcv_key') || '';
+  if (!localStorage.getItem('ocr_claude_key') && !localStorage.getItem('ocr_gcv_key')) {
+    document.getElementById('settingsBox').open = true;
+  }
+}
+
+function setStatus(msg, cls) {
+  var el = document.getElementById('status');
+  el.textContent = msg;
+  el.className = cls || '';
+}
+
+document.getElementById('fileInput').addEventListener('change', async function () {
+  var file = this.files && this.files[0];
+  if (!file) return;
+  try {
+    setStatus('正在处理图片…');
+    imageData = await prepareImage(file);
+    var preview = document.getElementById('preview');
+    preview.src = imageData.dataUrl;
+    preview.style.display = 'block';
+    document.getElementById('runBtn').disabled = false;
+    setStatus('图片已就绪，点击「开始识别」。', 'ok');
+  } catch (e) {
+    setStatus('图片处理失败：' + e.message, 'err');
+  }
+});
+
+var timerId = null;
+function startTimer(prefix) {
+  var t0 = Date.now();
+  timerId = setInterval(function () {
+    setStatus(prefix + Math.round((Date.now() - t0) / 1000) + ' 秒…');
+  }, 1000);
+}
+function stopTimer() { if (timerId) { clearInterval(timerId); timerId = null; } }
+
+async function run() {
+  if (!imageData) return;
+  var btn = document.getElementById('runBtn');
+  btn.disabled = true;
+  document.getElementById('debugBox').style.display = 'none';
+  try {
+    if (engine === 'claude') {
+      var key = localStorage.getItem('ocr_claude_key');
+      if (!key) throw new Error('请先在「API 设置」填入 Anthropic API Key。');
+      var model = localStorage.getItem('ocr_claude_model') || 'claude-opus-4-8';
+      startTimer('Claude 识别中，已用 ');
+      var r = await callClaude(key, model, imageData.b64, imageData.mediaType);
+      stopTimer();
+      document.getElementById('output').value = r.text;
+      var u = r.usage || {};
+      setStatus('识别完成 ✓（输入 ' + (u.input_tokens || '?') + ' / 输出 ' + (u.output_tokens || '?') + ' tokens）', 'ok');
+    } else {
+      var gkey = localStorage.getItem('ocr_gcv_key');
+      if (!gkey) throw new Error('请先在「API 设置」填入 Google Vision API Key。');
+      startTimer('Vision 识别中，已用 ');
+      var resp = await callVision(gkey, imageData.b64);
+      stopTimer();
+      var tokens = visionToTokens(resp);
+      if (!tokens.length) throw new Error('未识别到任何文字，请换个角度或光线重拍。');
+      document.getElementById('output').value = formatTokens(tokens);
+      setStatus('识别完成 ✓（共 ' + tokens.length + ' 个文本块），请核对修正。', 'ok');
+      document.getElementById('debugBox').style.display = '';
+      document.getElementById('debugPre').textContent = tokens.map(function (t) {
+        return t.text + '  [' + Math.round(t.x0) + ',' + Math.round(t.y0) + ']';
+      }).join('\n');
+    }
+  } catch (e) {
+    stopTimer();
+    setStatus('出错：' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function copyOutput() {
+  var text = document.getElementById('output').value;
+  if (!text) { setStatus('没有可复制的内容。', 'err'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    setStatus('已复制到剪贴板 ✓', 'ok');
+  } catch (e) {
+    var ta = document.getElementById('output');
+    ta.select();
+    document.execCommand('copy');
+    setStatus('已复制到剪贴板 ✓', 'ok');
+  }
+}
+
+setEngine(engine);
+loadSettings();
+</script>
+</body>
+</html>
